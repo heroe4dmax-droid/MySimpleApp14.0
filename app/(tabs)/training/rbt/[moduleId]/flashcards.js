@@ -5,6 +5,7 @@ import {
   ScrollView,
   TouchableOpacity,
   StyleSheet,
+  TextInput,
   Alert,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -12,9 +13,9 @@ import { onAuthStateChanged } from "firebase/auth";
 
 import { auth } from "../../../../../config/firebase";
 import { getUser } from "../../../../../services/userService";
-import { getHero, giveHeroXP } from "../../../../../services/heroService";
+import { getHero } from "../../../../../services/heroService";
 
-// ✅ MODULE IMPORTS (LOCKED TO 1–6)
+/* 🔹 MODULE IMPORTS */
 import module1 from "../../../../../config/trainingModules/rbt/module1.json";
 import module2 from "../../../../../config/trainingModules/rbt/module2.json";
 import module3 from "../../../../../config/trainingModules/rbt/module3.json";
@@ -31,37 +32,26 @@ const MODULE_MAP = {
   "6": module6,
 };
 
-const TIERS = ["novice", "standard", "expert"];
-
 export default function Flashcards() {
-  const { moduleId } = useLocalSearchParams();
+  const { moduleId, tier = "novice", type = "fc" } = useLocalSearchParams();
   const router = useRouter();
-  const moduleData = MODULE_MAP[moduleId];
+  const moduleData = MODULE_MAP[String(moduleId)];
 
-  const [revealed, setRevealed] = useState({});
-  const [completedTiers, setCompletedTiers] = useState([]);
-  const [selectedTier, setSelectedTier] = useState("novice");
-
-  const [userId, setUserId] = useState(null);
+  const [completed, setCompleted] = useState({});
+  const [answers, setAnswers] = useState({});
+  const [feedback, setFeedback] = useState({});
+  const [matches, setMatches] = useState({});
   const [hero, setHero] = useState(null);
-  const [heroId, setHeroId] = useState(null);
 
-  // --------------------------------------------------
-  // LOAD HERO
-  // --------------------------------------------------
+  /* 🔹 LOAD HERO */
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (!user) return;
-
-      setUserId(user.uid);
       const userDoc = await getUser(user.uid);
       if (!userDoc?.activeHeroId) return;
-
       const heroData = await getHero(user.uid, userDoc.activeHeroId);
       setHero(heroData);
-      setHeroId(userDoc.activeHeroId);
     });
-
     return () => unsub();
   }, []);
 
@@ -73,226 +63,211 @@ export default function Flashcards() {
     );
   }
 
-  // --------------------------------------------------
-  // TIER LOCKING (PROGRESSION FIRST)
-  // --------------------------------------------------
-  function isTierLocked(tier) {
-    if (tier === "novice") return false;
-    if (tier === "standard") return !completedTiers.includes("novice");
-    if (tier === "expert") return !completedTiers.includes("standard");
-    return true;
-  }
+  /* 🔹 COLLECT EXERCISES */
+  const sections = moduleData.sections?.[tier] ?? [];
+  const exercises = sections
+    .flatMap((s) => s.exercises || [])
+    .filter((ex) => ex.type === type);
 
-  const tierLocked = isTierLocked(selectedTier);
+  /* 🔹 SUBMIT HANDLER (ALL TYPES) */
+  function submitExercise(ex) {
+    if (completed[ex.id]) return;
 
-  // --------------------------------------------------
-  // CARDS + XP
-  // --------------------------------------------------
-  const cards = moduleData.flashcards?.[selectedTier] ?? [];
-  const perCardXP = moduleData.flashcardXP?.perCard ?? {};
-  const tierXP = moduleData.flashcardXP?.[selectedTier] ?? 0;
+    // 🔹 MATCH
+    if (ex.type === "match") {
+      const allCorrect = ex.pairs.every(
+        (p) => matches[p.left] === p.right
+      );
 
-  // --------------------------------------------------
-  // REVEAL CARD (ONE-TIME XP)
-  // --------------------------------------------------
-  async function handleReveal(card) {
-    if (revealed[card.id]) return;
+      if (!allCorrect) {
+        setFeedback((p) => ({
+          ...p,
+          [ex.id]: { ok: false, message: "❌ Incorrect matches" },
+        }));
+        return;
+      }
 
-    setRevealed((p) => ({ ...p, [card.id]: true }));
-
-    const xp = perCardXP[card.type] ?? 0;
-    if (xp > 0 && userId && heroId) {
-      await giveHeroXP(userId, heroId, xp);
-    }
-  }
-
-  // --------------------------------------------------
-  // COMPLETE TIER
-  // --------------------------------------------------
-  const allRevealed =
-    cards.length > 0 && cards.every((c) => revealed[c.id]);
-
-  async function handleCompleteTier() {
-    if (!allRevealed) {
-      Alert.alert("Not yet", "Reveal all cards first.");
+      setCompleted((p) => ({ ...p, [ex.id]: true }));
+      setFeedback((p) => ({
+        ...p,
+        [ex.id]: { ok: true, message: "✅ All pairs correct!" },
+      }));
       return;
     }
 
-    if (completedTiers.includes(selectedTier)) {
-      Alert.alert("Completed", "Tier already completed.");
+    // 🔹 FC / FILL
+    let correct = false;
+    if (ex.type === "fc" || ex.type === "fill") {
+      correct =
+        answers[ex.id]?.trim().toLowerCase() ===
+        ex.answer.trim().toLowerCase();
+    }
+
+    // 🔹 MC
+    if (ex.type === "mc") {
+      correct = answers[ex.id] === ex.correctIndex;
+    }
+
+    if (!correct) {
+      setFeedback((p) => ({
+        ...p,
+        [ex.id]: { ok: false, message: "❌ Incorrect" },
+      }));
       return;
     }
 
-    if (tierXP > 0 && userId && heroId) {
-      await giveHeroXP(userId, heroId, tierXP);
-    }
-
-    setCompletedTiers((p) => [...p, selectedTier]);
-    Alert.alert("Tier Complete ✅", `+${tierXP} XP`);
+    setCompleted((p) => ({ ...p, [ex.id]: true }));
+    setFeedback((p) => ({
+      ...p,
+      [ex.id]: { ok: true, message: "✅ Correct!" },
+    }));
   }
+
+  const allDone =
+    exercises.length > 0 &&
+    exercises.every((ex) => completed[ex.id]);
 
   return (
     <View style={{ flex: 1 }}>
       {/* HEADER */}
-      <View style={styles.headerBar}>
+      <View style={styles.header}>
         <TouchableOpacity onPress={() => router.back()}>
-          <Text style={styles.backText}>← Back</Text>
+          <Text style={styles.back}>← Back</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Flashcards</Text>
-        <View style={{ width: 40 }} />
+        <Text style={styles.title}>
+          {tier.toUpperCase()} · {type.toUpperCase()}
+        </Text>
       </View>
 
       <ScrollView style={styles.container}>
-        <Text style={styles.moduleTitle}>{moduleData.title}</Text>
-        <Text style={styles.moduleSubtitle}>Module {moduleId}</Text>
+        {exercises.map((ex) => (
+          <View key={ex.id} style={styles.card}>
+            <Text style={styles.cardId}>{ex.id}</Text>
 
-        {/* TIER SELECT */}
-        <View style={styles.tierRow}>
-          {TIERS.map((tier) => {
-            const active = tier === selectedTier;
-            return (
-              <TouchableOpacity
-                key={tier}
-                style={[
-                  styles.tierButton,
-                  active && styles.tierButtonActive,
-                ]}
-                onPress={() => setSelectedTier(tier)}
-              >
-                <Text
-                  style={[
-                    styles.tierButtonText,
-                    active && styles.tierButtonTextActive,
-                  ]}
-                >
-                  {tier.toUpperCase()}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* LOCKED */}
-        {tierLocked && (
-          <View style={styles.lockedBox}>
-            <Text style={styles.lockedText}>🔒 Tier Locked</Text>
-            <Text style={styles.lockedSub}>
-              Complete previous tier first
+            <Text style={styles.question}>
+              {ex.question || ex.prompt}
             </Text>
-          </View>
-        )}
 
-        {!tierLocked &&
-          cards.map((card) => {
-            const isRevealed = !!revealed[card.id];
-            return (
-              <View key={card.id} style={styles.card}>
-                <Text style={styles.cardId}>
-                  #{card.id} · {card.type?.toUpperCase()}
-                </Text>
+            {/* FC / FILL */}
+            {(ex.type === "fc" || ex.type === "fill") && (
+              <TextInput
+                style={styles.input}
+                placeholder="Type your answer"
+                value={answers[ex.id] || ""}
+                onChangeText={(t) =>
+                  setAnswers((p) => ({ ...p, [ex.id]: t }))
+                }
+              />
+            )}
 
-                <Text style={styles.questionText}>{card.question}</Text>
+            {/* MC */}
+            {ex.type === "mc" &&
+              ex.options.map((opt, idx) => {
+                const selected = answers[ex.id] === idx;
+                return (
+                  <TouchableOpacity
+                    key={idx}
+                    style={[
+                      styles.option,
+                      selected && styles.optionSelected,
+                    ]}
+                    onPress={() =>
+                      setAnswers((p) => ({ ...p, [ex.id]: idx }))
+                    }
+                  >
+                    <Text>{selected ? "✔ " : ""}{opt}</Text>
+                  </TouchableOpacity>
+                );
+              })}
 
-                {card.options?.map((opt, idx) => (
-                  <Text key={idx} style={styles.optionText}>
-                    {String.fromCharCode(65 + idx)}. {opt}
-                  </Text>
-                ))}
+            {/* MATCH (Dropdown – Web Safe) */}
+            {ex.type === "match" && (
+              <View style={{ marginTop: 10 }}>
+                {ex.pairs.map((pair, idx) => (
+                  <View key={idx} style={styles.matchRow}>
+                    <Text style={styles.matchLeft}>{pair.left}</Text>
 
-                <TouchableOpacity
-                  style={styles.revealButton}
-                  onPress={() => handleReveal(card)}
-                >
-                  <Text style={styles.revealButtonText}>
-                    {isRevealed ? "Revealed" : "Show Answer"}
-                  </Text>
-                </TouchableOpacity>
-
-                {isRevealed && (
-                  <View style={styles.answerBlock}>
-                    <Text style={styles.answerLabel}>Answer</Text>
-                    <Text style={styles.answerText}>
-                      {card.answer ??
-                        card.options?.[card.correctOptionIndex]}
-                    </Text>
-                    {card.explanation && (
-                      <Text style={styles.explanationText}>
-                        {card.explanation}
-                      </Text>
-                    )}
+                    <select
+                      style={styles.matchSelect}
+                      value={matches[pair.left] || ""}
+                      onChange={(e) =>
+                        setMatches((p) => ({
+                          ...p,
+                          [pair.left]: e.target.value,
+                        }))
+                      }
+                    >
+                      <option value="">Select</option>
+                      {ex.pairs.map((p, i) => (
+                        <option key={i} value={p.right}>
+                          {p.right}
+                        </option>
+                      ))}
+                    </select>
                   </View>
-                )}
+                ))}
               </View>
-            );
-          })}
+            )}
 
-        {!tierLocked && cards.length > 0 && (
+            {/* SUBMIT */}
+            <TouchableOpacity
+              style={[
+                styles.submit,
+                completed[ex.id] && styles.disabled,
+              ]}
+              disabled={completed[ex.id]}
+              onPress={() => submitExercise(ex)}
+            >
+              <Text style={styles.submitText}>
+                {completed[ex.id] ? "Completed" : "Submit"}
+              </Text>
+            </TouchableOpacity>
+
+            {/* FEEDBACK */}
+            {feedback[ex.id] && (
+              <Text
+                style={{
+                  marginTop: 8,
+                  color: feedback[ex.id].ok ? "green" : "red",
+                }}
+              >
+                {feedback[ex.id].message}
+              </Text>
+            )}
+          </View>
+        ))}
+
+        {allDone && (
           <TouchableOpacity
-            style={[
-              styles.completeButton,
-              (!allRevealed ||
-                completedTiers.includes(selectedTier)) &&
-                styles.completeButtonDisabled,
-            ]}
-            disabled={
-              !allRevealed || completedTiers.includes(selectedTier)
-            }
-            onPress={handleCompleteTier}
+            style={styles.finish}
+            onPress={() => {
+              Alert.alert("Training Complete 🎉");
+              router.back();
+            }}
           >
-            <Text style={styles.completeText}>
-              Complete {selectedTier} (+{tierXP} XP)
-            </Text>
+            <Text style={styles.finishText}>Finish Training</Text>
           </TouchableOpacity>
         )}
-
-        <View style={{ height: 60 }} />
       </ScrollView>
     </View>
   );
 }
 
-// --------------------------------------------------
-// STYLES
-// --------------------------------------------------
+/* 🔹 STYLES */
 const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: "center", justifyContent: "center" },
-  error: { color: "red", fontSize: 16 },
+  center: { flex: 1, justifyContent: "center", alignItems: "center" },
+  error: { color: "red" },
 
-  headerBar: {
+  header: {
     flexDirection: "row",
     alignItems: "center",
     padding: 14,
     borderBottomWidth: 1,
-    borderBottomColor: "#ddd",
   },
-  backText: { color: "#2563eb" },
-  headerTitle: { flex: 1, textAlign: "center", fontWeight: "bold" },
+  back: { color: "#2563eb" },
+  title: { flex: 1, textAlign: "center", fontWeight: "bold" },
 
   container: { padding: 16 },
-  moduleTitle: { fontSize: 22, fontWeight: "bold" },
-  moduleSubtitle: { fontSize: 14, color: "#777", marginBottom: 14 },
-
-  tierRow: { flexDirection: "row", marginBottom: 16 },
-  tierButton: {
-    flex: 1,
-    borderWidth: 1,
-    marginHorizontal: 4,
-    paddingVertical: 10,
-    borderRadius: 50,
-    alignItems: "center",
-  },
-  tierButtonActive: { backgroundColor: "#2563eb" },
-  tierButtonTextActive: { color: "#fff" },
-
-  lockedBox: {
-    backgroundColor: "#fee2e2",
-    padding: 12,
-    borderRadius: 10,
-    marginBottom: 18,
-  },
-  lockedText: { fontWeight: "bold" },
-  lockedSub: { fontSize: 12, color: "#555" },
-
   card: {
     borderWidth: 1,
     borderRadius: 10,
@@ -300,34 +275,52 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   cardId: { fontSize: 11, color: "#666" },
-  questionText: { fontWeight: "600", fontSize: 15 },
-  optionText: { marginTop: 4 },
+  question: { fontSize: 15, fontWeight: "600", marginBottom: 8 },
 
-  revealButton: {
+  input: {
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 10,
+    marginBottom: 8,
+  },
+
+  option: {
+    borderWidth: 1,
+    padding: 10,
+    borderRadius: 8,
+    marginTop: 6,
+  },
+  optionSelected: { backgroundColor: "#dbeafe" },
+
+  matchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 10,
+  },
+  matchLeft: { flex: 1, fontWeight: "600" },
+  matchSelect: {
+    flex: 1,
+    padding: 6,
+    borderRadius: 6,
+  },
+
+  submit: {
     marginTop: 10,
     backgroundColor: "#10b981",
-    padding: 8,
+    padding: 10,
     borderRadius: 8,
     alignItems: "center",
   },
-  revealButtonText: { color: "#fff", fontWeight: "bold" },
+  submitText: { color: "#fff", fontWeight: "bold" },
+  disabled: { backgroundColor: "#9ca3af" },
 
-  answerBlock: {
-    marginTop: 10,
-    paddingTop: 8,
-    borderTopWidth: 1,
-  },
-  answerLabel: { fontWeight: "bold" },
-  answerText: { marginTop: 4 },
-  explanationText: { marginTop: 4, color: "#555" },
-
-  completeButton: {
-    marginTop: 20,
+  finish: {
     backgroundColor: "#2563eb",
-    paddingVertical: 14,
+    padding: 14,
     borderRadius: 10,
     alignItems: "center",
+    marginTop: 20,
   },
-  completeButtonDisabled: { backgroundColor: "#9ca3af" },
-  completeText: { color: "#fff", fontWeight: "bold" },
+  finishText: { color: "#fff", fontWeight: "bold" },
 });
+
